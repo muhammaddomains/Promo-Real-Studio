@@ -1,0 +1,6 @@
+{
+  "name": "SendCMS Promo Reel Studio",
+  "description": "Vertical open-source promo reel generator and video exporter for SendCMS and GitHub repositories.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
