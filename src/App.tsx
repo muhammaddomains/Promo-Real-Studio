@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Loader2, Film } from 'lucide-react';
-import type { BeatsPlan, RepoData, TtsGenerateResponse } from './types/reel.ts';
+import type {
+  BeatsPlan,
+  MusicTrack,
+  RepoData,
+  TtsGenerateResponse,
+} from './types/reel.ts';
 import {
   buildScrollKeyframes,
   DEFAULT_SENDCMS_URL,
@@ -50,6 +55,13 @@ export default function App() {
   const [audioBase64, setAudioBase64] = useState<string | null>(null);
   const [exportedMp4Url, setExportedMp4Url] = useState<string | null>(null);
 
+  const [musicTracks, setMusicTracks] = useState<MusicTrack[]>([]);
+  const [selectedMusic, setSelectedMusic] = useState<MusicTrack | null>(null);
+  const [musicVolume, setMusicVolume] = useState<number>(0.24);
+  const [musicFadeOut, setMusicFadeOut] = useState<boolean>(true);
+  const [auditionTrackId, setAuditionTrackId] = useState<string | null>(null);
+  const [isUploadingMusic, setIsUploadingMusic] = useState(false);
+
   const [currentTime, setCurrentTime] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
@@ -58,6 +70,8 @@ export default function App() {
   const [fontsReady, setFontsReady] = useState(false);
 
   const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const musicElRef = useRef<HTMLAudioElement | null>(null);
+  const auditionElRef = useRef<HTMLAudioElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const playAnchorRef = useRef<{ wallMs: number; reelSec: number }>({
     wallMs: 0,
@@ -98,6 +112,22 @@ export default function App() {
     fetchRepo(DEFAULT_SENDCMS_URL);
   }, [fetchRepo]);
 
+  // Load built-in royalty-free lo-fi music library
+  useEffect(() => {
+    let active = true;
+    fetch('/api/music/library')
+      .then((r) => r.json())
+      .then((data: { tracks?: MusicTrack[] }) => {
+        if (active && Array.isArray(data.tracks)) {
+          setMusicTracks(data.tracks);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Build 1080x1920 layer canvases whenever repoData, fonts, or sections change
   const assets: ReelAssets | null = useMemo(() => {
     if (!fontsReady && typeof document === 'undefined') return null;
@@ -122,7 +152,7 @@ export default function App() {
     };
   }, [repoData, includeSections, fontsReady]);
 
-  // Keep audio element synced when audioBase64 updates
+  // Keep voice audio element synced when audioBase64 updates
   useEffect(() => {
     if (!audioBase64) return;
     const audio = new Audio(`data:audio/wav;base64,${audioBase64}`);
@@ -134,20 +164,70 @@ export default function App() {
     };
   }, [audioBase64]);
 
+  // Keep background music element synced when selectedMusic updates
+  useEffect(() => {
+    if (!selectedMusic) {
+      if (musicElRef.current) {
+        musicElRef.current.pause();
+        musicElRef.current = null;
+      }
+      return;
+    }
+    const musicAudio = new Audio(selectedMusic.url);
+    musicAudio.loop = true;
+    musicAudio.muted = isMuted;
+    musicAudio.volume = musicVolume;
+    musicElRef.current = musicAudio;
+
+    if (isPlaying) {
+      const modTime =
+        selectedMusic.durationSec > 0
+          ? currentTime % selectedMusic.durationSec
+          : currentTime;
+      musicAudio.currentTime = modTime;
+      musicAudio.play().catch(() => {});
+    }
+
+    return () => {
+      musicAudio.pause();
+      musicElRef.current = null;
+    };
+  }, [selectedMusic]);
+
   useEffect(() => {
     if (audioElRef.current) {
       audioElRef.current.muted = isMuted;
     }
+    if (musicElRef.current) {
+      musicElRef.current.muted = isMuted;
+    }
   }, [isMuted]);
 
-  // Playback loop (30fps+ smooth animation synced to audio when present)
+  useEffect(() => {
+    if (musicElRef.current) {
+      musicElRef.current.volume = musicVolume;
+    }
+  }, [musicVolume]);
+
+  // Stop audition preview if reel playback starts
+  const stopAudition = useCallback(() => {
+    if (auditionElRef.current) {
+      auditionElRef.current.pause();
+      auditionElRef.current = null;
+    }
+    setAuditionTrackId(null);
+  }, []);
+
+  // Playback loop (30fps+ smooth animation synced to voice & background music)
   useEffect(() => {
     if (!isPlaying) {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       if (audioElRef.current) audioElRef.current.pause();
+      if (musicElRef.current) musicElRef.current.pause();
       return;
     }
 
+    stopAudition();
     const startTime = currentTime >= beats.duration ? 0 : currentTime;
     playAnchorRef.current = {
       wallMs: performance.now(),
@@ -158,6 +238,13 @@ export default function App() {
       audioElRef.current.currentTime = startTime;
       audioElRef.current.play().catch(() => {});
     }
+    if (musicElRef.current) {
+      const dur = musicElRef.current.duration;
+      musicElRef.current.currentTime =
+        Number.isFinite(dur) && dur > 0 ? startTime % dur : startTime;
+      musicElRef.current.volume = musicVolume;
+      musicElRef.current.play().catch(() => {});
+    }
 
     const tick = (now: number) => {
       let nextTime: number;
@@ -166,6 +253,17 @@ export default function App() {
       } else {
         const elapsed = (now - playAnchorRef.current.wallMs) / 1000;
         nextTime = playAnchorRef.current.reelSec + elapsed;
+      }
+
+      if (musicElRef.current) {
+        const fadeDur = Math.min(0.8, Math.max(0.2, beats.duration * 0.1));
+        const fadeStart = beats.duration - fadeDur;
+        if (musicFadeOut && nextTime >= fadeStart) {
+          const remain = Math.max(0, (beats.duration - nextTime) / fadeDur);
+          musicElRef.current.volume = Math.max(0, Math.min(1, musicVolume * remain));
+        } else {
+          musicElRef.current.volume = musicVolume;
+        }
       }
 
       if (nextTime >= beats.duration) {
@@ -181,7 +279,7 @@ export default function App() {
     return () => {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     };
-  }, [isPlaying, beats.duration]);
+  }, [isPlaying, beats.duration, musicFadeOut, musicVolume, stopAudition]);
 
   const handleTogglePlay = () => {
     if (currentTime >= beats.duration) {
@@ -197,6 +295,10 @@ export default function App() {
       audioElRef.current.pause();
       audioElRef.current.currentTime = 0;
     }
+    if (musicElRef.current) {
+      musicElRef.current.pause();
+      musicElRef.current.currentTime = 0;
+    }
     setTimeout(() => setIsPlaying(true), 20);
   };
 
@@ -209,6 +311,66 @@ export default function App() {
     };
     if (audioElRef.current) {
       audioElRef.current.currentTime = clamped;
+    }
+    if (musicElRef.current) {
+      const dur = musicElRef.current.duration;
+      musicElRef.current.currentTime =
+        Number.isFinite(dur) && dur > 0 ? clamped % dur : clamped;
+    }
+  };
+
+  const handleToggleAuditionTrack = (track: MusicTrack) => {
+    if (auditionTrackId === track.id) {
+      stopAudition();
+      return;
+    }
+    stopAudition();
+    setIsPlaying(false);
+    const preview = new Audio(track.url);
+    preview.volume = Math.max(0.25, musicVolume);
+    preview.onended = () => setAuditionTrackId(null);
+    auditionElRef.current = preview;
+    setAuditionTrackId(track.id);
+    preview.play().catch(() => setAuditionTrackId(null));
+  };
+
+  const handleUploadMusicFile = async (file: File) => {
+    if (file.size > 25 * 1024 * 1024) {
+      setErrorMsg('Audio file must be 25 MB or smaller.');
+      return;
+    }
+    setIsUploadingMusic(true);
+    setErrorMsg(null);
+    setStatusNote(`Uploading ${file.name}...`);
+    try {
+      const dataBase64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read audio file.'));
+        reader.readAsDataURL(file);
+      });
+
+      const resp = await fetch('/api/music/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: file.name,
+          mimeType: file.type || 'audio/mpeg',
+          dataBase64,
+        }),
+      });
+      const payload = (await resp.json()) as { track?: MusicTrack; error?: string };
+      if (!resp.ok || !payload.track) {
+        throw new Error(payload.error || 'Failed to upload custom audio.');
+      }
+
+      setMusicTracks((prev) => [payload.track!, ...prev]);
+      setSelectedMusic(payload.track);
+      setStatusNote(`Added custom track "${payload.track.title}".`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Music upload failed.');
+    } finally {
+      setIsUploadingMusic(false);
     }
   };
 
@@ -320,6 +482,14 @@ export default function App() {
           readmePngBase64,
           captionOverlays,
           exportScale: 0.75,
+          music: selectedMusic
+            ? {
+                id: selectedMusic.id,
+                source: selectedMusic.source,
+                volume: musicVolume,
+                fadeOut: musicFadeOut,
+              }
+            : null,
         }),
       });
 
@@ -420,6 +590,17 @@ export default function App() {
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('music')}
+            className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'music'
+                ? 'text-white underline underline-offset-8 decoration-[#FF6900] decoration-2'
+                : 'hover:text-white'
+            }`}
+          >
+            Background Music
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('tech')}
             className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'tech'
@@ -439,17 +620,6 @@ export default function App() {
             }`}
           >
             Beats JSON
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowRefCompare((prev) => !prev)}
-            className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              showRefCompare
-                ? 'text-white underline underline-offset-8 decoration-[#FF6900] decoration-2'
-                : 'hover:text-white'
-            }`}
-          >
-            Reference Video
           </button>
         </nav>
 
@@ -510,7 +680,8 @@ export default function App() {
             currentTime={currentTime}
             isPlaying={isPlaying}
             isMuted={isMuted}
-            hasAudio={Boolean(audioBase64)}
+            hasAudio={Boolean(audioBase64 || selectedMusic)}
+            musicTitle={selectedMusic?.title ?? null}
             showRefCompare={showRefCompare}
             onTogglePlay={handleTogglePlay}
             onRestart={handleRestart}
@@ -550,6 +721,24 @@ export default function App() {
             onCopyBeatsJson={handleCopyBeatsJson}
             copiedBeats={copiedBeats}
             readmeHeight={assets?.readmeCanvas.height ?? 0}
+            musicTracks={musicTracks}
+            selectedMusic={selectedMusic}
+            onSelectMusic={(track) => {
+              setSelectedMusic(track);
+              if (track && !audioBase64 && musicVolume < 0.35) {
+                setMusicVolume(0.55);
+              } else if (track && audioBase64 && musicVolume > 0.45) {
+                setMusicVolume(0.24);
+              }
+            }}
+            musicVolume={musicVolume}
+            onMusicVolumeChange={setMusicVolume}
+            musicFadeOut={musicFadeOut}
+            onToggleMusicFadeOut={() => setMusicFadeOut((f) => !f)}
+            auditionTrackId={auditionTrackId}
+            onToggleAuditionTrack={handleToggleAuditionTrack}
+            onUploadMusicFile={handleUploadMusicFile}
+            isUploadingMusic={isUploadingMusic}
           />
         </div>
       </main>

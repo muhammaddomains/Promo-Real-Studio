@@ -18,6 +18,7 @@ interface ReelPlayerProps {
   isPlaying: boolean;
   isMuted: boolean;
   hasAudio: boolean;
+  musicTitle?: string | null;
   showRefCompare: boolean;
   onTogglePlay: () => void;
   onRestart: () => void;
@@ -35,6 +36,7 @@ export const ReelPlayer: React.FC<ReelPlayerProps> = ({
   isPlaying,
   isMuted,
   hasAudio,
+  musicTitle,
   showRefCompare,
   onTogglePlay,
   onRestart,
@@ -78,6 +80,14 @@ export const ReelPlayer: React.FC<ReelPlayerProps> = ({
           <span className="font-mono tabular-nums">
             scroll {currentOffsetPx}px
           </span>
+          {musicTitle && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-slate-300 truncate max-w-[140px]">
+                {musicTitle}
+              </span>
+            </>
+          )}
         </div>
 
         <button

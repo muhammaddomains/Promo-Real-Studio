@@ -3,17 +3,69 @@ import express from 'express';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import { promisify } from 'node:util';
 import { GoogleGenAI, Type } from '@google/genai';
 import sharp from 'sharp';
 import type {
   BeatsPlan,
   CaptionChunk,
   EnvVarRow,
+  MusicTrack,
   RepoData,
   TechStackRow,
 } from './src/types/reel.ts';
+
+const execFileAsync = promisify(execFile);
+
+const LOFI_LIBRARY: Array<MusicTrack & { filename: string }> = [
+  {
+    id: 'midnight-commit',
+    title: 'Midnight Commit',
+    bpm: 76,
+    mood: 'Warm Rhodes · Dusty Pocket',
+    durationSec: 25.26,
+    source: 'library',
+    url: '/audio/lofi/midnight-commit.mp3',
+    filename: 'midnight-commit.mp3',
+  },
+  {
+    id: 'tape-loop-84',
+    title: 'Tape Loop 84',
+    bpm: 84,
+    mood: 'Mellow Electric Piano · Chill',
+    durationSec: 22.86,
+    source: 'library',
+    url: '/audio/lofi/tape-loop-84.mp3',
+    filename: 'tape-loop-84.mp3',
+  },
+  {
+    id: 'rainy-deploy',
+    title: 'Rainy Deploy',
+    bpm: 72,
+    mood: 'Ambient Vinyl · Soft Keys',
+    durationSec: 26.67,
+    source: 'library',
+    url: '/audio/lofi/rainy-deploy.mp3',
+    filename: 'rainy-deploy.mp3',
+  },
+  {
+    id: 'warm-terminal',
+    title: 'Warm Terminal',
+    bpm: 88,
+    mood: 'Upbeat Study Beat · Sub Bass',
+    durationSec: 21.82,
+    source: 'library',
+    url: '/audio/lofi/warm-terminal.mp3',
+    filename: 'warm-terminal.mp3',
+  },
+];
+
+const uploadedMusicRegistry = new Map<
+  string,
+  { filePath: string; mimeType: string; track: MusicTrack }
+>();
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
@@ -267,6 +319,95 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
+  });
+
+  app.get('/api/music/library', (_req, res) => {
+    res.json({
+      tracks: LOFI_LIBRARY.map(({ filename: _fn, ...track }) => track),
+    });
+  });
+
+  app.post('/api/music/upload', async (req, res) => {
+    try {
+      const { filename, mimeType, dataBase64 } = req.body as {
+        filename?: string;
+        mimeType?: string;
+        dataBase64?: string;
+      };
+      if (!dataBase64 || !filename) {
+        return res.status(400).json({ error: 'filename and dataBase64 are required.' });
+      }
+
+      const rawBase64 = dataBase64.replace(/^data:[^;]+;base64,/, '');
+      const buf = Buffer.from(rawBase64, 'base64');
+      if (buf.length === 0 || buf.length > 25 * 1024 * 1024) {
+        return res
+          .status(400)
+          .json({ error: 'Audio file must be between 1 byte and 25 MB.' });
+      }
+
+      const safeExtMatch = path.extname(filename).toLowerCase().match(/^\.(mp3|wav|m4a|ogg|aac|webm)$/);
+      const ext = safeExtMatch ? safeExtMatch[0] : '.mp3';
+      const id = crypto.randomUUID();
+      const uploadDir = path.join(workDir, 'uploads');
+      fs.mkdirSync(uploadDir, { recursive: true });
+      const filePath = path.join(uploadDir, `${id}${ext}`);
+      fs.writeFileSync(filePath, buf);
+
+      let durationSec = 0;
+      try {
+        const { stdout } = await execFileAsync('ffprobe', [
+          '-v',
+          'error',
+          '-show_entries',
+          'format=duration',
+          '-of',
+          'default=noprint_wrappers=1:nokey=1',
+          filePath,
+        ]);
+        const parsed = parseFloat(stdout.trim());
+        if (Number.isFinite(parsed) && parsed > 0) {
+          durationSec = Number(parsed.toFixed(2));
+        }
+      } catch {
+        durationSec = 0;
+      }
+
+      const cleanTitle =
+        path.basename(filename, path.extname(filename)).replace(/[_-]+/g, ' ').trim() ||
+        'Custom Track';
+
+      const track: MusicTrack = {
+        id,
+        title: cleanTitle.slice(0, 48),
+        bpm: null,
+        mood: 'Custom Upload',
+        durationSec,
+        source: 'upload',
+        url: `/api/music/uploads/${id}`,
+      };
+
+      uploadedMusicRegistry.set(id, {
+        filePath,
+        mimeType: mimeType || 'audio/mpeg',
+        track,
+      });
+
+      res.json({ track });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to process uploaded audio.',
+      });
+    }
+  });
+
+  app.get('/api/music/uploads/:id', (req, res) => {
+    const entry = uploadedMusicRegistry.get(req.params.id);
+    if (!entry || !fs.existsSync(entry.filePath)) {
+      return res.status(404).json({ error: 'Uploaded audio track not found.' });
+    }
+    res.setHeader('Content-Type', entry.mimeType);
+    res.sendFile(entry.filePath);
   });
 
   app.get('/api/repo', async (req, res) => {
@@ -637,6 +778,7 @@ STRICT RULES:
         readmePngBase64,
         captionOverlays,
         exportScale = 0.75,
+        music,
       } = req.body as {
         beats: BeatsPlan;
         audioId?: string;
@@ -651,6 +793,12 @@ STRICT RULES:
           top: number;
         }>;
         exportScale?: number;
+        music?: {
+          id: string;
+          source: 'library' | 'upload';
+          volume: number;
+          fadeOut: boolean;
+        } | null;
       };
 
       if (!beats || !backgroundPngBase64 || !chromePngBase64 || !readmePngBase64) {
@@ -712,13 +860,16 @@ STRICT RULES:
         })
       );
 
-      // Prepare audio file
+      // Prepare voiceover file
       const wavPath = path.join(jobDir, 'voice.wav');
+      let hasVoice = false;
       if (audioId && fs.existsSync(path.join(workDir, `${audioId}.wav`))) {
         fs.copyFileSync(path.join(workDir, `${audioId}.wav`), wavPath);
+        hasVoice = true;
       } else if (audioBase64) {
         const cleanB64 = audioBase64.replace(/^data:audio\/\w+;base64,/, '');
         fs.writeFileSync(wavPath, Buffer.from(cleanB64, 'base64'));
+        hasVoice = true;
       } else {
         const sr = 24000;
         const totalSamples = Math.round(beats.duration * sr);
@@ -726,8 +877,25 @@ STRICT RULES:
         fs.writeFileSync(wavPath, createWavFromPcm(silentPcm, sr, 1, 16));
       }
 
+      // Resolve optional background music file
+      let musicFilePath: string | null = null;
+      if (music && music.id) {
+        if (music.source === 'library') {
+          const libEntry = LOFI_LIBRARY.find((t) => t.id === music.id);
+          if (libEntry) {
+            const candidate = path.resolve(process.cwd(), 'public/audio/lofi', libEntry.filename);
+            if (fs.existsSync(candidate)) musicFilePath = candidate;
+          }
+        } else if (music.source === 'upload') {
+          const upEntry = uploadedMusicRegistry.get(music.id);
+          if (upEntry && fs.existsSync(upEntry.filePath)) {
+            musicFilePath = upEntry.filePath;
+          }
+        }
+      }
+
       const outMp4Path = path.join(jobDir, 'out.mp4');
-      const ffmpegArgs = [
+      const ffmpegArgs: string[] = [
         '-y',
         '-f',
         'rawvideo',
@@ -739,8 +907,41 @@ STRICT RULES:
         String(fps),
         '-i',
         'pipe:0',
-        '-i',
-        wavPath,
+      ];
+
+      if (musicFilePath) {
+        const musicVol = Math.max(0, Math.min(1, Number(music?.volume ?? 0.25)));
+        const fadeDur = Math.min(0.8, Math.max(0.2, beats.duration * 0.1));
+        const fadeStart = Math.max(0, Number((beats.duration - fadeDur).toFixed(2)));
+        const fadeFilter =
+          music?.fadeOut !== false ? `,afade=t=out:st=${fadeStart}:d=${fadeDur}` : '';
+
+        if (hasVoice) {
+          ffmpegArgs.push('-i', wavPath, '-stream_loop', '-1', '-i', musicFilePath);
+          ffmpegArgs.push(
+            '-filter_complex',
+            `[2:a]atrim=0:${beats.duration},asetpts=PTS-STARTPTS,volume=${musicVol.toFixed(3)}${fadeFilter}[bg];[1:a][bg]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95[aout]`,
+            '-map',
+            '0:v:0',
+            '-map',
+            '[aout]'
+          );
+        } else {
+          ffmpegArgs.push('-stream_loop', '-1', '-i', musicFilePath);
+          ffmpegArgs.push(
+            '-filter_complex',
+            `[1:a]atrim=0:${beats.duration},asetpts=PTS-STARTPTS,volume=${musicVol.toFixed(3)}${fadeFilter},alimiter=limit=0.95[aout]`,
+            '-map',
+            '0:v:0',
+            '-map',
+            '[aout]'
+          );
+        }
+      } else {
+        ffmpegArgs.push('-i', wavPath);
+      }
+
+      ffmpegArgs.push(
         '-c:v',
         'libx264',
         '-pix_fmt',
@@ -756,8 +957,8 @@ STRICT RULES:
         '-shortest',
         '-movflags',
         '+faststart',
-        outMp4Path,
-      ];
+        outMp4Path
+      );
 
       const ff = spawn('ffmpeg', ffmpegArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
       let ffStderr = '';

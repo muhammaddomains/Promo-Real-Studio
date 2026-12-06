@@ -65,3 +65,14 @@ export interface TtsGenerateResponse {
   totalDuration: number;
   chunks: CaptionChunk[];
 }
+
+export interface MusicTrack {
+  id: string;
+  title: string;
+  bpm: number | null;
+  mood: string;
+  durationSec: number;
+  source: 'library' | 'upload';
+  url: string;
+}
+

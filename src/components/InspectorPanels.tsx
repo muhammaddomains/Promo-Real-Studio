@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import {
   CheckCircle2,
   AlertTriangle,
@@ -7,10 +7,20 @@ import {
   RefreshCw,
   Volume2,
   ExternalLink,
+  Music,
+  Upload,
+  Play,
+  Square,
+  X,
 } from 'lucide-react';
-import type { BeatsPlan, CaptionChunk, RepoData } from '../types/reel.ts';
+import type {
+  BeatsPlan,
+  CaptionChunk,
+  MusicTrack,
+  RepoData,
+} from '../types/reel.ts';
 
-export type InspectorTab = 'script' | 'tech' | 'beats';
+export type InspectorTab = 'script' | 'music' | 'tech' | 'beats';
 
 interface InspectorPanelsProps {
   activeTab: InspectorTab;
@@ -46,6 +56,17 @@ interface InspectorPanelsProps {
   onCopyBeatsJson: () => void;
   copiedBeats: boolean;
   readmeHeight: number;
+  musicTracks: MusicTrack[];
+  selectedMusic: MusicTrack | null;
+  onSelectMusic: (track: MusicTrack | null) => void;
+  musicVolume: number;
+  onMusicVolumeChange: (vol: number) => void;
+  musicFadeOut: boolean;
+  onToggleMusicFadeOut: () => void;
+  auditionTrackId: string | null;
+  onToggleAuditionTrack: (track: MusicTrack) => void;
+  onUploadMusicFile: (file: File) => void;
+  isUploadingMusic: boolean;
 }
 
 const VOICES = [
@@ -83,7 +104,19 @@ export const InspectorPanels: React.FC<InspectorPanelsProps> = ({
   onCopyBeatsJson,
   copiedBeats,
   readmeHeight,
+  musicTracks,
+  selectedMusic,
+  onSelectMusic,
+  musicVolume,
+  onMusicVolumeChange,
+  musicFadeOut,
+  onToggleMusicFadeOut,
+  auditionTrackId,
+  onToggleAuditionTrack,
+  onUploadMusicFile,
+  isUploadingMusic,
 }) => {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const totalWords = beats.chunks.reduce((acc, c) => acc + c.words.length, 0);
   const lastChunkEnd = beats.chunks[beats.chunks.length - 1]?.t1 ?? 0;
   const tailGap = Number((beats.duration - lastChunkEnd).toFixed(2));
@@ -134,6 +167,7 @@ export const InspectorPanels: React.FC<InspectorPanelsProps> = ({
           {(
             [
               ['script', 'Script & Voice'],
+              ['music', 'Music'],
               ['tech', 'Tech Setup'],
               ['beats', 'Beats & QC'],
             ] as Array<[InspectorTab, string]>
@@ -317,6 +351,192 @@ export const InspectorPanels: React.FC<InspectorPanelsProps> = ({
                       <span className="text-[11px] font-mono tabular-nums text-slate-500 shrink-0">
                         {(chunk.t1 - chunk.t0).toFixed(2)}s
                       </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          </>
+        )}
+
+        {activeTab === 'music' && (
+          <>
+            {/* Active Mix & Volume Controls */}
+            <section className="space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-100">
+                    Background Music Mix
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    {selectedMusic
+                      ? `Selected: ${selectedMusic.title} · Loops seamlessly to ${beats.duration.toFixed(2)}s`
+                      : 'No background track selected. Choose a lo-fi beat or upload audio.'}
+                  </p>
+                </div>
+                {selectedMusic && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectMusic(null)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#171D2B] hover:bg-[#1E2538] text-slate-300 border border-[#2B3347] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    Clear Track
+                  </button>
+                )}
+              </div>
+
+              <div className="p-4 bg-[#0B0E14] border border-[#232A3B] rounded-md space-y-4">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-300">Background Music Level</span>
+                    <span className="font-mono tabular-nums text-[#FF6900]">
+                      {Math.round(musicVolume * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={musicVolume}
+                    onChange={(e) => onMusicVolumeChange(Number(e.target.value))}
+                    aria-label="Background music volume"
+                    className="w-full accent-[#FF6900] cursor-pointer"
+                  />
+                  <div className="flex items-center justify-between text-[11px] text-slate-500">
+                    <span>Subtle under voiceover (15%–30%)</span>
+                    <span>Music-only showcase (60%–80%)</span>
+                  </div>
+                </div>
+
+                <label className="flex items-center justify-between pt-3 border-t border-[#1D2332] text-xs text-slate-300 cursor-pointer">
+                  <span>Smooth 0.8s fade-out at video end</span>
+                  <input
+                    type="checkbox"
+                    checked={musicFadeOut}
+                    onChange={onToggleMusicFadeOut}
+                    className="accent-[#FF6900]"
+                  />
+                </label>
+              </div>
+            </section>
+
+            {/* Upload Custom Track */}
+            <section className="space-y-3 pt-4 border-t border-[#232A3B]">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-100">
+                    Upload Custom Audio
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    MP3, WAV, M4A, OGG, or AAC up to 25 MB.
+                  </p>
+                </div>
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".mp3,.wav,.m4a,.ogg,.aac,.webm,audio/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) {
+                      onUploadMusicFile(file);
+                      e.target.value = '';
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={isUploadingMusic}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[#1B2336] hover:bg-[#242E46] disabled:opacity-50 text-slate-100 border border-[#2E3850] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {isUploadingMusic ? 'Uploading...' : 'Upload Track'}
+                </button>
+              </div>
+            </section>
+
+            {/* Royalty-Free Lo-Fi Track Library */}
+            <section className="space-y-3 pt-4 border-t border-[#232A3B]">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-slate-100">
+                  Royalty-Free Lo-Fi Library
+                </h2>
+                <span className="text-xs text-slate-400 font-mono tabular-nums">
+                  {musicTracks.length} tracks
+                </span>
+              </div>
+
+              <div className="space-y-2">
+                {musicTracks.map((track) => {
+                  const isSelected = selectedMusic?.id === track.id;
+                  const isAuditioning = auditionTrackId === track.id;
+                  return (
+                    <div
+                      key={track.id}
+                      className={`flex items-center justify-between gap-3 px-3.5 py-3 rounded-md border transition-colors ${
+                        isSelected
+                          ? 'bg-[#FF6900]/10 border-[#FF6900]/70'
+                          : 'bg-[#0B0E14] border-[#202737] hover:border-[#2E3850]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => onToggleAuditionTrack(track)}
+                          aria-label={isAuditioning ? `Stop ${track.title}` : `Preview ${track.title}`}
+                          className={`w-8 h-8 rounded-md flex items-center justify-center border transition-colors shrink-0 cursor-pointer ${
+                            isAuditioning
+                              ? 'bg-[#FF6900] border-[#FF6900] text-white'
+                              : 'bg-[#171D2B] border-[#2B3347] text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          {isAuditioning ? (
+                            <Square className="w-3.5 h-3.5" />
+                          ) : (
+                            <Play className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 text-xs font-semibold text-slate-100 truncate">
+                            <Music className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span className="truncate">{track.title}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[11px] text-slate-400 mt-0.5 truncate">
+                            <span>{track.mood}</span>
+                            {track.bpm && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono tabular-nums">{track.bpm} BPM</span>
+                              </>
+                            )}
+                            {track.durationSec > 0 && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono tabular-nums">
+                                  {track.durationSec.toFixed(1)}s
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onSelectMusic(isSelected ? null : track)}
+                        className={`px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          isSelected
+                            ? 'bg-[#FF6900] border-[#FF6900] text-white'
+                            : 'bg-[#171D2B] border-[#2B3347] text-slate-200 hover:border-slate-500'
+                        }`}
+                      >
+                        {isSelected ? 'Selected' : 'Use Track'}
+                      </button>
                     </div>
                   );
                 })}
